@@ -1195,6 +1195,22 @@ struct ggml_cuda_type_traits<GGML_TYPE_Q2_0> {
 };
 
 template<>
+struct ggml_cuda_type_traits<GGML_TYPE_MKV2> {
+    static constexpr int qk = QK_MKV2;
+    static constexpr int qr = QR_MKV2;
+    static constexpr int qi = QI_MKV2;
+    static constexpr int bs = sizeof(block_mkv2);
+};
+
+template<>
+struct ggml_cuda_type_traits<GGML_TYPE_MKV4> {
+    static constexpr int qk = QK_MKV4;
+    static constexpr int qr = QR_MKV4;
+    static constexpr int qi = QI_MKV4;
+    static constexpr int bs = sizeof(block_mkv4);
+};
+
+template<>
 struct ggml_cuda_type_traits<GGML_TYPE_Q4_0> {
     static constexpr int qk = QK4_0;
     static constexpr int qr = QR4_0;

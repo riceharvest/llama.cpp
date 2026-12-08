@@ -337,6 +337,26 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb1, nb2, nb3,
             stream
         );
+    } else if (dst->type == GGML_TYPE_MKV2) {
+        set_rows_cuda_quant<src_t, idx_t, block_mkv2, QK_MKV2, quantize_f32_mkv2_block>(
+            src0_d, src1_d, (block_mkv2*)dst->data,
+            ne00, ne01, ne02, ne03,
+            ne10, ne11, ne12, ne13,
+            nb01, nb02, nb03,
+            nb10, nb11, nb12,
+            nb1, nb2, nb3,
+            stream
+        );
+    } else if (dst->type == GGML_TYPE_MKV4) {
+        set_rows_cuda_quant<src_t, idx_t, block_mkv4, QK_MKV4, quantize_f32_mkv4_block>(
+            src0_d, src1_d, (block_mkv4*)dst->data,
+            ne00, ne01, ne02, ne03,
+            ne10, ne11, ne12, ne13,
+            nb01, nb02, nb03,
+            nb10, nb11, nb12,
+            nb1, nb2, nb3,
+            stream
+        );
     } else {
         GGML_ABORT("unsupported type %s", ggml_type_name(dst->type));
     }

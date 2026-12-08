@@ -204,6 +204,78 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
     return sum;
 }
 
+template <int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_mkv2(
+    const char * GGML_CUDA_RESTRICT K_c, const void * GGML_CUDA_RESTRICT Q_v, const int * GGML_CUDA_RESTRICT Q_q8, const void * GGML_CUDA_RESTRICT Q_ds_v) {
+
+    const block_mkv2 * K_mkv2 = (const block_mkv2 *) K_c;
+    GGML_UNUSED(Q_q8);
+    GGML_UNUSED(Q_ds_v);
+
+    float sum = 0.0f;
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < D; k_KQ_0 += nthreads*4) {
+        const int k_idx = k_KQ_0 + (threadIdx.x % nthreads)*4;
+        const int ib = k_idx / QK_MKV2;
+        const uint8_t packed = K_mkv2[ib].qs[(k_idx % QK_MKV2) >> 2];
+        const float d = __half2float(K_mkv2[ib].d);
+
+        float partial = 0.0f;
+#pragma unroll
+        for (int k_KQ_1 = 0; k_KQ_1 < 4; ++k_KQ_1) {
+            const float c = kvalues_mkv2[(packed >> (k_KQ_1 * 2)) & 0x03u];
+#ifdef V_DOT2_F32_F16_AVAILABLE
+            partial += c * __half2float(((const half *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
+#else
+            partial += c * ((const float *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
+#endif // V_DOT2_F32_F16_AVAILABLE
+        }
+        sum += d * partial;
+    }
+
+    return sum;
+}
+
+template <int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_mkv4(
+    const char * GGML_CUDA_RESTRICT K_c, const void * GGML_CUDA_RESTRICT Q_v, const int * GGML_CUDA_RESTRICT Q_q8, const void * GGML_CUDA_RESTRICT Q_ds_v) {
+
+    const block_mkv4 * K_mkv4 = (const block_mkv4 *) K_c;
+    GGML_UNUSED(Q_q8);
+    GGML_UNUSED(Q_ds_v);
+
+    float sum = 0.0f;
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < D; k_KQ_0 += nthreads*4) {
+        const int k_idx = k_KQ_0 + (threadIdx.x % nthreads)*4;
+        const int ib = k_idx / QK_MKV4;
+        const int bidx = (k_idx % QK_MKV4) >> 1;
+        const uint8_t b0 = K_mkv4[ib].qs[bidx + 0];
+        const uint8_t b1 = K_mkv4[ib].qs[bidx + 1];
+        const float d = __half2float(K_mkv4[ib].d);
+
+        const float c0 = kvalues_mkv4[b0 & 0x0Fu];
+        const float c1 = kvalues_mkv4[b0 >> 4];
+        const float c2 = kvalues_mkv4[b1 & 0x0Fu];
+        const float c3 = kvalues_mkv4[b1 >> 4];
+#ifdef V_DOT2_F32_F16_AVAILABLE
+        const half * Q_h = (const half *) Q_v + k_KQ_0/nthreads;
+        const float partial = c0 * __half2float(Q_h[0])
+                            + c1 * __half2float(Q_h[1])
+                            + c2 * __half2float(Q_h[2])
+                            + c3 * __half2float(Q_h[3]);
+#else
+        const float * Q_f = (const float *) Q_v + k_KQ_0/nthreads;
+        const float partial = c0 * Q_f[0] + c1 * Q_f[1] + c2 * Q_f[2] + c3 * Q_f[3];
+#endif // V_DOT2_F32_F16_AVAILABLE
+        sum += d * partial;
+    }
+
+    return sum;
+}
+
 template<int D, int nthreads>
 static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q4_0(
     const char * GGML_CUDA_RESTRICT K_c, const void * GGML_CUDA_RESTRICT Q_v, const int * GGML_CUDA_RESTRICT Q_q8, const void * GGML_CUDA_RESTRICT Q_ds_v) {
@@ -474,6 +546,42 @@ static __device__ __forceinline__ void dequantize_V_f8_e4m3(const void * GGML_CU
 #pragma unroll
     for (int l = 0; l < ne; ++l) {
         ((T *) dst)[l] = ggml_cuda_cast<T>(tmp[l]);
+    }
+}
+
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_mkv2(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
+    static_assert(ne == 2 || ne == 4, "bad ne");
+    static_assert(std::is_same_v<T, half> || std::is_same_v<T, float>, "unsupported type");
+    const block_mkv2 * x = (const block_mkv2 *) vx;
+
+    const int64_t ib = i0 / QK_MKV2;
+    const int rem = i0 % QK_MKV2;
+    const float d = __half2float(x[ib].d);
+    const uint8_t packed = x[ib].qs[rem >> 2];
+    const int shift0 = (rem & 3) * 2;
+
+#pragma unroll
+    for (int l = 0; l < ne; ++l) {
+        ((T *) dst)[l] = ggml_cuda_cast<T>(kvalues_mkv2[(packed >> (shift0 + l * 2)) & 0x03u] * d);
+    }
+}
+
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_mkv4(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
+    static_assert(ne == 2 || ne == 4, "bad ne");
+    static_assert(std::is_same_v<T, half> || std::is_same_v<T, float>, "unsupported type");
+    const block_mkv4 * x = (const block_mkv4 *) vx;
+
+    const int64_t ib = i0 / QK_MKV4;
+    const int rem = i0 % QK_MKV4;
+    const float d = __half2float(x[ib].d);
+
+#pragma unroll
+    for (int l = 0; l < ne; l += 2) {
+        const uint8_t byte = x[ib].qs[(rem + l) >> 1];
+        ((T *) dst)[l + 0] = ggml_cuda_cast<T>(kvalues_mkv4[byte & 0x0Fu] * d);
+        ((T *) dst)[l + 1] = ggml_cuda_cast<T>(kvalues_mkv4[byte >> 4]    * d);
     }
 }
 
@@ -964,6 +1072,10 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
         return vec_dot_fattn_vec_KQ_bf16<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_F8_E4M3) {
         return vec_dot_fattn_vec_KQ_f8_e4m3<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_MKV2) {
+        return vec_dot_fattn_vec_KQ_mkv2<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_MKV4) {
+        return vec_dot_fattn_vec_KQ_mkv4<D, nthreads>;
     } else {
         static_assert(type_K == -1, "bad type");
         return nullptr;
@@ -988,6 +1100,10 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
         return dequantize_V_bf16<float, ne>;
     } else if constexpr (type_V == GGML_TYPE_F8_E4M3) {
         return dequantize_V_f8_e4m3<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_MKV2) {
+        return dequantize_V_mkv2<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_MKV4) {
+        return dequantize_V_mkv4<T, ne>;
     } else {
         static_assert(type_V == -1, "bad type");
         return nullptr;

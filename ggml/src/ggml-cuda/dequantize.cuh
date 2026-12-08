@@ -43,6 +43,30 @@ static __device__ __forceinline__ void dequantize_q2_0(const void * vx, const in
     v.y = (c1 - 1) * d;
 }
 
+static __device__ __forceinline__ void dequantize_mkv2(const void * vx, const int64_t ib, const int iqs, float2 & v){
+    const block_mkv2 * x = (const block_mkv2 *) vx;
+
+    const float d = x[ib].d;
+
+    const uint8_t byte = x[ib].qs[iqs >> 2];
+    const int shift = (iqs & 3) * 2;
+    const int c0 = (byte >> shift) & 0x3;
+    const int c1 = (byte >> (shift + 2)) & 0x3;
+
+    v.x = kvalues_mkv2[c0] * d;
+    v.y = kvalues_mkv2[c1] * d;
+}
+
+static __device__ __forceinline__ void dequantize_mkv4(const void * vx, const int64_t ib, const int iqs, float2 & v){
+    const block_mkv4 * x = (const block_mkv4 *) vx;
+
+    const float d = x[ib].d;
+
+    const uint8_t byte = x[ib].qs[iqs >> 1];
+    v.x = kvalues_mkv4[byte & 0x0F] * d;
+    v.y = kvalues_mkv4[byte >> 4]   * d;
+}
+
 static __device__ __forceinline__ void dequantize_q4_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q4_0 * x = (const block_q4_0 *) vx;
 

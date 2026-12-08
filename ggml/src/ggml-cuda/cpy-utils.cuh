@@ -186,6 +186,82 @@ static __device__ void quantize_f32_iq4_nl_block(const float * __restrict__ x, b
     y->d = sumq2 > 0 ? sumqx/sumq2 : d;
 }
 
+static __device__ __forceinline__ uint8_t mkv2_nearest_idx_dev(float z) {
+    const float a = fabsf(z);
+    const uint8_t hi = a > 0.9815988f ? 1u : 0u;
+    return z < 0.0f ? (uint8_t)(1u - hi) : (uint8_t)(2u + hi);
+}
+
+static __device__ __forceinline__ uint8_t mkv4_nearest_idx_dev(float z) {
+    const float a = fabsf(z);
+    uint8_t p;
+    if (a < 1.0992518f) {
+        if (a < 0.5224036f) {
+            p = a < 0.2582235f ? 0u : 1u;
+        } else {
+            p = a < 0.7995509f ? 2u : 3u;
+        }
+    } else {
+        if (a < 1.84353315f) {
+            p = a < 1.4371046f ? 4u : 5u;
+        } else {
+            p = a < 2.40080475f ? 6u : 7u;
+        }
+    }
+    return z < 0.0f ? (uint8_t)(7u - p) : (uint8_t)(8u + p);
+}
+
+static __device__ void quantize_f32_mkv2_block(const float * __restrict__ x, block_mkv2 * __restrict__ y) {
+    float yy = 0.0f;
+    for (int j = 0; j < QK_MKV2; ++j) {
+        yy += x[j] * x[j];
+    }
+    const float sigma = sqrtf(yy * (1.0f / (float)QK_MKV2));
+    const float inv_sigma = sigma > 0.0f ? (1.0f / sigma) : 0.0f;
+
+    float cy = 0.0f;
+    float cc = 0.0f;
+    for (int b = 0; b < QK_MKV2 / 4; ++b) {
+        uint8_t packed = 0;
+        for (int m = 0; m < 4; ++m) {
+            const float v = x[b * 4 + m];
+            const uint8_t q = mkv2_nearest_idx_dev(v * inv_sigma);
+            const float c = kvalues_mkv2[q];
+            cy += c * v;
+            cc += c * c;
+            packed |= (uint8_t)(q << (m * 2));
+        }
+        y->qs[b] = packed;
+    }
+    const float scale = (sigma > 0.0f) ? ((cc > 1e-12f) ? (cy / cc) : sigma) : 0.0f;
+    y->d = __float2half(scale);
+}
+
+static __device__ void quantize_f32_mkv4_block(const float * __restrict__ x, block_mkv4 * __restrict__ y) {
+    float yy = 0.0f;
+    for (int j = 0; j < QK_MKV4; ++j) {
+        yy += x[j] * x[j];
+    }
+    const float sigma = sqrtf(yy * (1.0f / (float)QK_MKV4));
+    const float inv_sigma = sigma > 0.0f ? (1.0f / sigma) : 0.0f;
+
+    float cy = 0.0f;
+    float cc = 0.0f;
+    for (int b = 0; b < QK_MKV4 / 2; ++b) {
+        const float v0 = x[b * 2 + 0];
+        const float v1 = x[b * 2 + 1];
+        const uint8_t q0 = mkv4_nearest_idx_dev(v0 * inv_sigma);
+        const uint8_t q1 = mkv4_nearest_idx_dev(v1 * inv_sigma);
+        const float c0 = kvalues_mkv4[q0];
+        const float c1 = kvalues_mkv4[q1];
+        cy += c0 * v0 + c1 * v1;
+        cc += c0 * c0 + c1 * c1;
+        y->qs[b] = (uint8_t)(q0 | (q1 << 4));
+    }
+    const float scale = (sigma > 0.0f) ? ((cc > 1e-12f) ? (cy / cc) : sigma) : 0.0f;
+    y->d = __float2half(scale);
+}
+
 // Wrapper functions for cpy.cu compatibility
 static __device__ void cpy_blck_f32_q4_0(const char * cxi, char * cdsti) {
     quantize_f32_q4_0_block((const float *)cxi, (block_q4_0 *)cdsti);
@@ -209,6 +285,14 @@ static __device__ void cpy_blck_f32_q8_0(const char * cxi, char * cdsti) {
 
 static __device__ void cpy_blck_f32_iq4_nl(const char * cxi, char * cdsti) {
     quantize_f32_iq4_nl_block((const float *)cxi, (block_iq4_nl *)cdsti);
+}
+
+static __device__ void cpy_blck_f32_mkv2(const char * cxi, char * cdsti) {
+    quantize_f32_mkv2_block((const float *)cxi, (block_mkv2 *)cdsti);
+}
+
+static __device__ void cpy_blck_f32_mkv4(const char * cxi, char * cdsti) {
+    quantize_f32_mkv4_block((const float *)cxi, (block_mkv4 *)cdsti);
 }
 
 template<typename src_t, typename dst_t>
